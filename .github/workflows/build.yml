@@ -22,16 +22,24 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Diagnose GitHub Actions
+        env:
+          TOKEN: ${{ secrets.NOVA_API_TOKEN }}
+        run: |
+          echo "Repository: $GITHUB_REPOSITORY"
+          echo "Event: $GITHUB_EVENT_NAME"
+          echo "Branch: $GITHUB_REF"
+          echo "Token length: ${#TOKEN}"
+
+          if [ -z "$TOKEN" ]; then
+            echo "ERROR: GitHub did not provide the secret"
+            exit 1
+          fi
+
       - name: Build APK
         env:
           NOVA_API_TOKEN: ${{ secrets.NOVA_API_TOKEN }}
-        run: |
-          if [ -z "$NOVA_API_TOKEN" ]; then
-            echo "ERROR: NOVA_API_TOKEN is EMPTY"
-            exit 1
-          fi
-          echo "NOVA_API_TOKEN is configured"
-          gradle --no-daemon clean assembleDebug assembleRelease
+        run: gradle --no-daemon clean assembleDebug assembleRelease
 
       - uses: actions/upload-artifact@v4
         with:
