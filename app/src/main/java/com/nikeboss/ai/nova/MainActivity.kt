@@ -101,12 +101,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     arr.put(JSONObject().put("role", it.role).put("content", it.content))
                 }
                 val body = JSONObject().put("messages", arr).toString().toByteArray(Charsets.UTF_8)
-                val conn = (URL("http://127.0.0.1:8765/api/chat").openConnection() as HttpURLConnection).apply {
+                val conn = (URL("https://nikeboss-ai.duckdns.org/api/chat").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 10000
                     readTimeout = 65000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer ${BuildConfig.NOVA_API_TOKEN}")
                 }
                 conn.outputStream.use { it.write(body) }
                 val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
