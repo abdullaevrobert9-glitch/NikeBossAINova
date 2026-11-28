@@ -52,7 +52,7 @@ private val Muted = Color(0xFF858BA8)
 
 data class ChatMessage(val role: String, val content: String)
 
-class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener, TextToSpeech.OnInitListener {
+class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
 
     private var tts: android.speech.tts.TextToSpeech? = null
     private val io = Executors.newSingleThreadExecutor()
