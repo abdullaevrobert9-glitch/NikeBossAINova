@@ -1,21 +1,13 @@
 package com.nikeboss.ai.nova
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaRecorder
 import android.os.Bundle
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,9 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -44,6 +34,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -59,86 +52,244 @@ data class ChatMessage(val role: String, val content: String)
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
-    private var tts: TextToSpeech? = null
+    private var tts: android.speech.tts.TextToSpeech? = null
     private val io = Executors.newSingleThreadExecutor()
+
+    private var recorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+
+    var isRecording by mutableStateOf(false)
+        private set
+
+    private var pendingMessages: List<ChatMessage> = emptyList()
+    private var pendingVoiceDone: ((Result<String>) -> Unit)? = null
 
     private val askMic =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) startSpeechInput()
+            if (granted) {
+                startRecording()
+            } else {
+                finishVoice(Result.failure(Exception("Нет разрешения на микрофон")))
+            }
         }
-
-    private var speechCallback by mutableStateOf<((String) -> Unit)?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        tts = TextToSpeech(this, this)
+        tts = android.speech.tts.TextToSpeech(this, this)
 
         setContent {
             NovaScreen(
+                isRecording = isRecording,
                 onSend = ::sendToCore,
                 onSpeak = ::speak,
-                onMic = { callback ->
-                    speechCallback = callback
-
-                    if (ContextCompat.checkSelfPermission(
-                            this,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        startSpeechInput()
-                    } else {
-                        askMic.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                }
+                onVoice = ::handleVoiceTap
             )
         }
     }
 
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
+        if (status == android.speech.tts.TextToSpeech.SUCCESS) {
             tts?.language = Locale("ru", "RU")
         }
     }
 
     private fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nova_reply")
+        tts?.speak(
+            text,
+            android.speech.tts.TextToSpeech.QUEUE_FLUSH,
+            null,
+            "nova_reply"
+        )
     }
 
-    private fun startSpeechInput() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Говори, Nova слушает")
+    private fun handleVoiceTap(
+        messages: List<ChatMessage>,
+        done: (Result<String>) -> Unit
+    ) {
+        if (isRecording) {
+            stopRecording()
+            return
         }
 
+        pendingMessages = messages
+        pendingVoiceDone = done
+
+        if (
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startRecording()
+        } else {
+            askMic.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun startRecording() {
         try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, 741)
+            val file = File(cacheDir, "nova_voice.m4a")
+            if (file.exists()) file.delete()
+
+            val mediaRecorder = MediaRecorder()
+
+            mediaRecorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(96000)
+                setAudioSamplingRate(44100)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+
+            recorder = mediaRecorder
+            recordingFile = file
+            isRecording = true
+
+        } catch (e: Exception) {
+            releaseRecorder()
+            finishVoice(Result.failure(e))
+        }
+    }
+
+    private fun stopRecording() {
+        try {
+            recorder?.stop()
+            releaseRecorder()
+            isRecording = false
+
+            val file = recordingFile
+
+            if (file == null || !file.exists() || file.length() < 500) {
+                finishVoice(Result.failure(Exception("Запись слишком короткая")))
+                return
+            }
+
+            uploadVoice(file, pendingMessages)
+
+        } catch (e: Exception) {
+            releaseRecorder()
+            isRecording = false
+            finishVoice(Result.failure(Exception("Не удалось завершить запись: ${e.message}")))
+        }
+    }
+
+    private fun releaseRecorder() {
+        try {
+            recorder?.reset()
+            recorder?.release()
         } catch (_: Exception) {
         }
+        recorder = null
     }
 
-    @Deprecated("Deprecated in Android")
-    override fun onActivityResult(
-        requestCode: Int,
-        resultCode: Int,
-        data: Intent?
-    ) {
-        super.onActivityResult(requestCode, resultCode, data)
+    private fun finishVoice(result: Result<String>) {
+        runOnUiThread {
+            pendingVoiceDone?.invoke(result)
+            pendingVoiceDone = null
+        }
+    }
 
-        if (requestCode == 741 && resultCode == RESULT_OK) {
-            val text = data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
+    private fun uploadVoice(file: File, messages: List<ChatMessage>) {
+        io.execute {
+            var conn: HttpURLConnection? = null
 
-            if (!text.isNullOrBlank()) {
-                speechCallback?.invoke(text)
+            try {
+                val boundary = "NovaBoundary${System.currentTimeMillis()}"
+
+                val history = JSONArray()
+                messages.takeLast(16).forEach {
+                    history.put(
+                        JSONObject()
+                            .put("role", it.role)
+                            .put("content", it.content)
+                    )
+                }
+
+                val output = ByteArrayOutputStream()
+                val data = DataOutputStream(output)
+
+                fun writeText(value: String) {
+                    data.write(value.toByteArray(Charsets.UTF_8))
+                }
+
+                writeText("--$boundary\r\n")
+                writeText("Content-Disposition: form-data; name=\"messages\"\r\n\r\n")
+                writeText(history.toString())
+                writeText("\r\n")
+
+                writeText("--$boundary\r\n")
+                writeText("Content-Disposition: form-data; name=\"audio\"; filename=\"nova.m4a\"\r\n")
+                writeText("Content-Type: audio/mp4\r\n\r\n")
+                data.write(file.readBytes())
+                writeText("\r\n--$boundary--\r\n")
+                data.flush()
+
+                val body = output.toByteArray()
+
+                conn = URL(
+                    "https://nikeboss-ai.duckdns.org/api/voice"
+                ).openConnection() as HttpURLConnection
+
+                conn.apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15000
+                    readTimeout = 90000
+                    doOutput = true
+
+                    setRequestProperty(
+                        "Content-Type",
+                        "multipart/form-data; boundary=$boundary"
+                    )
+
+                    setRequestProperty(
+                        "Authorization",
+                        "Bearer ${BuildConfig.NOVA_API_TOKEN}"
+                    )
+
+                    setFixedLengthStreamingMode(body.size)
+                }
+
+                conn.outputStream.use {
+                    it.write(body)
+                }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) {
+                    conn.inputStream
+                } else {
+                    conn.errorStream
+                }
+
+                val response = stream.bufferedReader().use {
+                    it.readText()
+                }
+
+                val json = JSONObject(response)
+
+                if (code !in 200..299) {
+                    error(
+                        json.optString(
+                            "detail",
+                            json.optString("error", "HTTP $code")
+                        )
+                    )
+                }
+
+                val reply = json.getString("reply")
+
+                runOnUiThread {
+                    finishVoice(Result.success(reply))
+                }
+
+            } catch (e: Exception) {
+                finishVoice(Result.failure(e))
+            } finally {
+                conn?.disconnect()
+                file.delete()
             }
         }
     }
@@ -192,7 +343,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 }
 
                 val code = conn.responseCode
-
                 val stream = if (code in 200..299) {
                     conn.inputStream
                 } else {
@@ -206,7 +356,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val json = JSONObject(response)
 
                 if (code !in 200..299) {
-                    error(json.optString("error", "HTTP $code"))
+                    error(json.optString("detail", "HTTP $code"))
                 }
 
                 val reply = json.getString("reply")
@@ -226,6 +376,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        try {
+            recorder?.stop()
+        } catch (_: Exception) {
+        }
+
+        releaseRecorder()
         tts?.stop()
         tts?.shutdown()
         io.shutdown()
@@ -235,9 +391,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
 @Composable
 private fun NovaScreen(
+    isRecording: Boolean,
     onSend: (List<ChatMessage>, (Result<String>) -> Unit) -> Unit,
     onSpeak: (String) -> Unit,
-    onMic: (((String) -> Unit) -> Unit)
+    onVoice: (List<ChatMessage>, (Result<String>) -> Unit) -> Unit
 ) {
     val messages = remember {
         mutableStateListOf(
@@ -270,6 +427,34 @@ private fun NovaScreen(
         label = "button_scale"
     )
 
+    fun voiceAction() {
+        if (busy) return
+
+        if (isRecording) {
+            busy = true
+        }
+
+        onVoice(messages.toList()) { result ->
+            result.fold(
+                onSuccess = { answer ->
+                    messages.add(ChatMessage("assistant", answer))
+                    onSpeak(answer)
+                    coreStatus = "CLOUD CONNECTED"
+                },
+                onFailure = { err ->
+                    messages.add(
+                        ChatMessage(
+                            "assistant",
+                            "Голосовой запрос не выполнен: ${err.message ?: "ошибка"}"
+                        )
+                    )
+                    coreStatus = "VOICE ERROR"
+                }
+            )
+            busy = false
+        }
+    }
+
     MaterialTheme(
         colorScheme = darkColorScheme(
             background = Bg,
@@ -297,9 +482,6 @@ private fun NovaScreen(
                 .imePadding()
                 .padding(horizontal = 18.dp)
         ) {
-
-            // HEADER
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -327,10 +509,11 @@ private fun NovaScreen(
 
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF102C2B),
+                    color = if (isRecording) Color(0xFF40202C) else Color(0xFF102C2B),
                     border = BorderStroke(
                         1.dp,
-                        Color(0xFF39D6AE).copy(alpha = 0.4f)
+                        if (isRecording) Purple.copy(alpha = 0.6f)
+                        else Color(0xFF39D6AE).copy(alpha = 0.4f)
                     )
                 ) {
                     Row(
@@ -344,7 +527,7 @@ private fun NovaScreen(
                             Modifier
                                 .size(6.dp)
                                 .background(
-                                    Color(0xFF39E6B2),
+                                    if (isRecording) Purple else Color(0xFF39E6B2),
                                     CircleShape
                                 )
                         )
@@ -352,16 +535,15 @@ private fun NovaScreen(
                         Spacer(Modifier.width(7.dp))
 
                         Text(
-                            coreStatus,
+                            if (isRecording) "LISTENING" else coreStatus,
                             fontSize = 9.sp,
-                            color = Color(0xFF8BF0D0),
+                            color = if (isRecording) Color(0xFFE0B5FF)
+                            else Color(0xFF8BF0D0),
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
-
-            // NOVA ORB
 
             Box(
                 modifier = Modifier
@@ -369,10 +551,7 @@ private fun NovaScreen(
                     .height(230.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(
-                    modifier = Modifier
-                        .size(210.dp)
-                ) {
+                Canvas(Modifier.size(210.dp)) {
                     val radius = size.minDimension / 2f
 
                     drawCircle(
@@ -419,9 +598,7 @@ private fun NovaScreen(
                             )
                         )
                         .clickable {
-                            onMic { spoken ->
-                                input = spoken
-                            }
+                            voiceAction()
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -457,16 +634,15 @@ private fun NovaScreen(
             )
 
             Text(
-                "YOUR AI. YOUR ECOSYSTEM.",
+                if (isRecording) "TAP TO SEND YOUR VOICE"
+                else "YOUR AI. YOUR ECOSYSTEM.",
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .padding(top = 5.dp, bottom = 14.dp),
                 fontSize = 9.sp,
                 letterSpacing = 2.sp,
-                color = Muted
+                color = if (isRecording) Purple else Muted
             )
-
-            // CHAT HEADER
 
             Row(
                 modifier = Modifier
@@ -505,8 +681,6 @@ private fun NovaScreen(
                 )
             }
 
-            // CHAT
-
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -518,11 +692,7 @@ private fun NovaScreen(
 
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = if (user) {
-                            Alignment.End
-                        } else {
-                            Alignment.Start
-                        }
+                        horizontalAlignment = if (user) Alignment.End else Alignment.Start
                     ) {
                         Text(
                             if (user) "YOU" else "NOVA AI",
@@ -543,18 +713,11 @@ private fun NovaScreen(
                                 bottomStart = if (user) 18.dp else 5.dp,
                                 bottomEnd = if (user) 5.dp else 18.dp
                             ),
-                            color = if (user) {
-                                Color(0xFF292047)
-                            } else {
-                                Color(0xFF14182A)
-                            },
+                            color = if (user) Color(0xFF292047) else Color(0xFF14182A),
                             border = BorderStroke(
                                 1.dp,
-                                if (user) {
-                                    Purple.copy(alpha = 0.3f)
-                                } else {
-                                    Cyan.copy(alpha = 0.12f)
-                                }
+                                if (user) Purple.copy(alpha = 0.3f)
+                                else Cyan.copy(alpha = 0.12f)
                             )
                         ) {
                             Text(
@@ -583,8 +746,6 @@ private fun NovaScreen(
                     }
                 }
             }
-
-            // INPUT
 
             Row(
                 modifier = Modifier
@@ -619,22 +780,20 @@ private fun NovaScreen(
                 Surface(
                     modifier = Modifier.size(47.dp),
                     shape = CircleShape,
-                    color = Color(0xFF17233A),
+                    color = if (isRecording) Color(0xFF54238D) else Color(0xFF17233A),
                     border = BorderStroke(
                         1.dp,
                         Cyan.copy(alpha = 0.4f)
                     ),
                     onClick = {
-                        onMic { spoken ->
-                            input = spoken
-                        }
+                        voiceAction()
                     }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Default.Mic,
-                            contentDescription = "Голосовой ввод",
-                            tint = Cyan
+                            contentDescription = "Начать или завершить запись",
+                            tint = Color.White
                         )
                     }
                 }
@@ -648,22 +807,17 @@ private fun NovaScreen(
                     color = Purple,
                     shadowElevation = 9.dp,
                     onClick = {
-                        if (input.isNotBlank() && !busy) {
+                        if (input.isNotBlank() && !busy && !isRecording) {
                             val text = input.trim()
                             input = ""
 
-                            messages.add(
-                                ChatMessage("user", text)
-                            )
-
+                            messages.add(ChatMessage("user", text))
                             busy = true
 
                             onSend(messages.toList()) { result ->
                                 result.fold(
                                     onSuccess = { answer ->
-                                        messages.add(
-                                            ChatMessage("assistant", answer)
-                                        )
+                                        messages.add(ChatMessage("assistant", answer))
                                         onSpeak(answer)
                                         coreStatus = "CLOUD CONNECTED"
                                     },
@@ -671,15 +825,12 @@ private fun NovaScreen(
                                         messages.add(
                                             ChatMessage(
                                                 "assistant",
-                                                "Не удалось связаться с Nova Core: ${
-                                                    err.message ?: "ошибка сети"
-                                                }"
+                                                "Не удалось связаться с Nova Core: ${err.message ?: "ошибка сети"}"
                                             )
                                         )
                                         coreStatus = "CORE OFFLINE"
                                     }
                                 )
-
                                 busy = false
                             }
                         }
