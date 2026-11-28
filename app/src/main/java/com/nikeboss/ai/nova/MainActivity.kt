@@ -1,5 +1,7 @@
 package com.nikeboss.ai.nova
 
+import android.speech.tts.TextToSpeech
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
@@ -50,7 +52,7 @@ private val Muted = Color(0xFF858BA8)
 
 data class ChatMessage(val role: String, val content: String)
 
-class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
+class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener, TextToSpeech.OnInitListener {
 
     private var tts: android.speech.tts.TextToSpeech? = null
     private val io = Executors.newSingleThreadExecutor()
