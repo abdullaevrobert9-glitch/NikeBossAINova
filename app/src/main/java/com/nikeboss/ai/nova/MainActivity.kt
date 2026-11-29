@@ -1,11 +1,10 @@
 package com.nikeboss.ai.nova
 
-import android.speech.tts.TextToSpeech
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -391,6 +390,10 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
     }
 }
 
+
+cd ~/NikeBossAINova
+
+cat > NovaScreen.kt <<'EOF'
 @Composable
 private fun NovaScreen(
     isRecording: Boolean,
@@ -400,57 +403,62 @@ private fun NovaScreen(
 ) {
     val messages = remember {
         mutableStateListOf(
-            ChatMessage(
-                "assistant",
-                "Привет! Я Nova — AI-ассистент экосистемы NikeBoss. Чем займёмся?"
-            )
+            ChatMessage("assistant", "Привет! Я Nova — AI-ассистент NikeBoss. Чем займёмся?")
         )
     }
-
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var coreStatus by remember { mutableStateOf("CLOUD CONNECTED") }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var historyOpen by remember { mutableStateOf(false) }
 
-    val transition = rememberInfiniteTransition(label = "nova_orb")
+    val accent = Color(0xFFB65CFF)
+    val cyan = Color(0xFF20DDF5)
+    val muted = Color(0xFF9296B5)
 
-    val pulse by transition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.04f,
+    val transition = rememberInfiniteTransition(label = "nova_wave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.28f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1800),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(1600, easing = LinearEasing)
         ),
-        label = "orb_pulse"
+        label = "phase"
     )
 
-    val buttonScale by animateFloatAsState(
-        targetValue = if (busy) 0.96f else 1f,
-        animationSpec = tween(250),
-        label = "button_scale"
-    )
+    fun sendMessage() {
+        val text = input.trim()
+        if (text.isEmpty() || busy || isRecording) return
+
+        messages.add(ChatMessage("user", text))
+        input = ""
+        busy = true
+
+        onSend(messages.toList()) { result ->
+            result.fold(
+                onSuccess = {
+                    messages.add(ChatMessage("assistant", it))
+                    onSpeak(it)
+                },
+                onFailure = {
+                    messages.add(ChatMessage("assistant", "Не удалось получить ответ: ${it.message}"))
+                }
+            )
+            busy = false
+        }
+    }
 
     fun voiceAction() {
         if (busy) return
-
-        if (isRecording) {
-            busy = true
-        }
+        if (isRecording) busy = true
 
         onVoice(messages.toList()) { result ->
             result.fold(
-                onSuccess = { answer ->
-                    messages.add(ChatMessage("assistant", answer))
-                    onSpeak(answer)
-                    coreStatus = "CLOUD CONNECTED"
+                onSuccess = {
+                    messages.add(ChatMessage("assistant", it))
+                    onSpeak(it)
                 },
-                onFailure = { err ->
-                    messages.add(
-                        ChatMessage(
-                            "assistant",
-                            "Голосовой запрос не выполнен: ${err.message ?: "ошибка"}"
-                        )
-                    )
-                    coreStatus = "VOICE ERROR"
+                onFailure = {
+                    messages.add(ChatMessage("assistant", "Ошибка голосового запроса: ${it.message}"))
                 }
             )
             busy = false
@@ -459,12 +467,10 @@ private fun NovaScreen(
 
     MaterialTheme(
         colorScheme = darkColorScheme(
-            background = Bg,
-            surface = Panel,
-            primary = Purple,
-            secondary = Cyan,
-            onBackground = Color.White,
-            onSurface = Color.White
+            background = Color(0xFF070812),
+            surface = Color(0xFF151629),
+            primary = accent,
+            secondary = cyan
         )
     ) {
         Column(
@@ -472,381 +478,283 @@ private fun NovaScreen(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF19112D),
-                            Color(0xFF0B0D1A),
-                            Bg
-                        )
+                        listOf(Color(0xFF171027), Color(0xFF0B0D1A), Color(0xFF070812))
                     )
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 17.dp)
         ) {
+            // ШАПКА
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 14.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        "NIKEBOSS",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 3.sp,
-                        color = Cyan
-                    )
-
-                    Text(
-                        "AI  /  NOVA",
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 1.sp,
-                        color = Color.White
-                    )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("NIKEBOSS", color = cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                    Text("AI / NOVA", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Black)
                 }
-
-                Surface(
-                    shape = CircleShape,
-                    color = if (isRecording) Color(0xFF40202C) else Color(0xFF102C2B),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isRecording) Purple.copy(alpha = 0.6f)
-                        else Color(0xFF39D6AE).copy(alpha = 0.4f)
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(
-                            horizontal = 11.dp,
-                            vertical = 8.dp
-                        ),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .background(
-                                    if (isRecording) Purple else Color(0xFF39E6B2),
-                                    CircleShape
-                                )
-                        )
-
-                        Spacer(Modifier.width(7.dp))
-
-                        Text(
-                            if (isRecording) "LISTENING" else coreStatus,
-                            fontSize = 9.sp,
-                            color = if (isRecording) Color(0xFFE0B5FF)
-                            else Color(0xFF8BF0D0),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                TextButton(onClick = { historyOpen = true }) {
+                    Text("История", color = muted)
+                }
+                TextButton(onClick = { settingsOpen = true }) {
+                    Text("⚙", color = accent, fontSize = 22.sp)
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(230.dp),
-                contentAlignment = Alignment.Center
+            // СТАТУС
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 5.dp)
             ) {
-                Canvas(Modifier.size(210.dp)) {
-                    val radius = size.minDimension / 2f
-
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Purple.copy(alpha = 0.22f),
-                                Cyan.copy(alpha = 0.08f),
-                                Color.Transparent
-                            )
-                        ),
-                        radius = radius
-                    )
-
-                    drawCircle(
-                        color = Purple.copy(alpha = 0.35f),
-                        radius = radius * 0.82f,
-                        style = Stroke(width = 1.5.dp.toPx())
-                    )
-
-                    drawCircle(
-                        color = Cyan.copy(alpha = 0.3f),
-                        radius = radius * 0.68f,
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                }
-
                 Box(
-                    modifier = Modifier
-                        .size(148.dp * pulse)
-                        .shadow(
-                            28.dp,
-                            CircleShape,
-                            ambientColor = Purple,
-                            spotColor = Cyan
-                        )
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    Color(0xFF54238D),
-                                    Color(0xFF171B3B),
-                                    Color(0xFF07516B)
-                                )
-                            )
-                        )
-                        .clickable {
-                            voiceAction()
+                    Modifier.size(7.dp).background(
+                        when {
+                            isRecording -> Color(0xFFFF4E9A)
+                            busy -> cyan
+                            else -> Color(0xFF45E6B0)
                         },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        drawCircle(
-                            color = Purple.copy(alpha = 0.45f),
-                            style = Stroke(width = 2.dp.toPx())
-                        )
-
-                        drawCircle(
-                            color = Cyan.copy(alpha = 0.13f),
-                            radius = size.minDimension * 0.34f
-                        )
-                    }
-
-                    Text(
-                        "N",
-                        fontSize = 76.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White,
-                        letterSpacing = (-4).sp
+                        CircleShape
                     )
-                }
-            }
-
-            Text(
-                "NOVA",
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                fontSize = 27.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 7.sp,
-                color = Color.White
-            )
-
-            Text(
-                if (isRecording) "TAP TO SEND YOUR VOICE"
-                else "YOUR AI. YOUR ECOSYSTEM.",
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 5.dp, bottom = 14.dp),
-                fontSize = 9.sp,
-                letterSpacing = 2.sp,
-                color = if (isRecording) Purple else Muted
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    "DIALOGUE",
+                    when {
+                        isRecording -> "NOVA СЛУШАЕТ"
+                        busy -> "NOVA ОБРАБАТЫВАЕТ"
+                        else -> "NOVA ГОТОВА"
+                    },
+                    color = cyan,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp,
-                    color = Cyan
+                    letterSpacing = 1.5.sp
                 )
+            }
 
-                Spacer(Modifier.width(9.dp))
+            // АУДИОВОЛНА
+            Canvas(
+                Modifier.fillMaxWidth().height(170.dp).padding(vertical = 8.dp)
+            ) {
+                val count = 60
+                val centerY = size.height / 2f
+                val step = size.width / (count + 1)
 
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(1.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    Cyan.copy(alpha = 0.5f),
-                                    Purple.copy(alpha = 0.05f)
-                                )
-                            )
+                for (i in 0 until count) {
+                    val position = i.toFloat() / count
+                    val envelope = kotlin.math.sin(position * Math.PI).toFloat()
+                    val movement = kotlin.math.sin(phase + i * 0.32f).toFloat()
+                    val intensity = when {
+                        isRecording -> 1f
+                        busy -> 0.72f
+                        else -> 0.35f
+                    }
+                    val h = 5f + (24f + 32f * kotlin.math.abs(movement)) * envelope * intensity
+
+                    drawLine(
+                        color = (if (i % 2 == 0) accent else cyan).copy(alpha = 0.55f + envelope * 0.4f),
+                        start = androidx.compose.ui.geometry.Offset(step * (i + 1), centerY - h),
+                        end = androidx.compose.ui.geometry.Offset(step * (i + 1), centerY + h),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+
+            Text(
+                "N O V A",
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+                color = Color.White,
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 6.sp
+            )
+            Text(
+                when {
+                    isRecording -> "Говори. Я слушаю."
+                    busy -> "Обрабатываю запрос..."
+                    else -> "Твоя система. Твои правила."
+                },
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 5.dp, bottom = 14.dp),
+                color = muted,
+                fontSize = 11.sp
+            )
+
+            // ПОДСКАЗКИ
+            Text(
+                "БЫСТРЫЙ ДОСТУП",
+                color = accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 2.sp,
+                modifier = Modifier.padding(bottom = 9.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 13.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                listOf("Найти в интернете", "Перевести текст", "Объяснить тему").forEach { prompt ->
+                    Surface(
+                        modifier = Modifier.weight(1f).clickable {
+                            input = when (prompt) {
+                                "Найти в интернете" -> "Найди в интернете "
+                                "Перевести текст" -> "Переведи текст: "
+                                else -> "Объясни мне "
+                            }
+                        },
+                        shape = RoundedCornerShape(13.dp),
+                        color = Color(0xFF17172D),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.22f))
+                    ) {
+                        Text(
+                            prompt,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 11.dp),
+                            color = Color(0xFFDCD5F5),
+                            fontSize = 9.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
-                )
+                    }
+                }
+            }
 
-                Text(
-                    "${messages.size} MSG",
-                    fontSize = 9.sp,
-                    color = Muted
-                )
+            // СООБЩЕНИЯ
+            Row(
+                modifier = Modifier.padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("ДИАЛОГ", color = cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Spacer(Modifier.weight(1f))
+                Text("${messages.size} сообщений", color = muted, fontSize = 10.sp)
             }
 
             LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                items(messages) { msg ->
-                    val user = msg.role == "user"
-
+                items(messages) { message ->
+                    val user = message.role == "user"
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = if (user) Alignment.End else Alignment.Start
                     ) {
                         Text(
-                            if (user) "YOU" else "NOVA AI",
-                            modifier = Modifier.padding(
-                                horizontal = 5.dp,
-                                vertical = 4.dp
-                            ),
+                            if (user) "ТЫ" else "NOVA",
+                            color = if (user) cyan else accent,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp,
-                            color = if (user) Cyan else Purple
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
                         )
-
                         Surface(
-                            shape = RoundedCornerShape(
-                                topStart = 18.dp,
-                                topEnd = 18.dp,
-                                bottomStart = if (user) 18.dp else 5.dp,
-                                bottomEnd = if (user) 5.dp else 18.dp
-                            ),
-                            color = if (user) Color(0xFF292047) else Color(0xFF14182A),
+                            shape = RoundedCornerShape(17.dp),
+                            color = if (user) Color(0xFF292044) else Color(0xFF15182A),
                             border = BorderStroke(
                                 1.dp,
-                                if (user) Purple.copy(alpha = 0.3f)
-                                else Cyan.copy(alpha = 0.12f)
+                                if (user) accent.copy(alpha = 0.35f) else cyan.copy(alpha = 0.12f)
                             )
                         ) {
                             Text(
-                                msg.content,
-                                modifier = Modifier.padding(
-                                    horizontal = 14.dp,
-                                    vertical = 11.dp
-                                ),
+                                message.content,
+                                modifier = Modifier.padding(13.dp),
+                                color = Color(0xFFEDEBFA),
                                 fontSize = 14.sp,
-                                lineHeight = 21.sp,
-                                color = Color(0xFFE9EAF5)
+                                lineHeight = 21.sp
                             )
                         }
                     }
                 }
-
                 if (busy) {
                     item {
-                        Text(
-                            "NOVA IS THINKING...",
-                            fontSize = 10.sp,
-                            letterSpacing = 1.5.sp,
-                            color = Cyan,
-                            modifier = Modifier.padding(5.dp)
-                        )
+                        Text("NOVA ОБРАБАТЫВАЕТ ЗАПРОС...", color = cyan, fontSize = 10.sp)
                     }
                 }
             }
 
+            // ПОЛЕ ВВОДА ВСЕГДА СНИЗУ
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 13.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = {
-                        Text(
-                            "Message Nova...",
-                            color = Muted,
-                            fontSize = 13.sp
-                        )
-                    },
+                    placeholder = { Text("Напиши Nova...", color = muted, fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(22.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Purple,
+                        focusedBorderColor = accent,
                         unfocusedBorderColor = Color(0xFF30334D),
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
-                        cursorColor = Cyan
+                        cursorColor = cyan
                     )
                 )
-
                 Spacer(Modifier.width(7.dp))
-
                 Surface(
-                    modifier = Modifier.size(47.dp),
+                    modifier = Modifier.size(46.dp),
                     shape = CircleShape,
-                    color = if (isRecording) Color(0xFF54238D) else Color(0xFF17233A),
-                    border = BorderStroke(
-                        1.dp,
-                        Cyan.copy(alpha = 0.4f)
-                    ),
-                    onClick = {
-                        voiceAction()
-                    }
+                    color = if (isRecording) Color(0xFF762C72) else Color(0xFF19223A),
+                    border = BorderStroke(1.dp, cyan.copy(alpha = 0.45f)),
+                    onClick = { voiceAction() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Mic,
-                            contentDescription = "Начать или завершить запись",
-                            tint = Color.White
-                        )
+                        Icon(Icons.Default.Mic, contentDescription = "Голос", tint = Color.White)
                     }
                 }
-
                 Spacer(Modifier.width(7.dp))
-
                 Surface(
-                    modifier = Modifier
-                        .size(47.dp * buttonScale),
+                    modifier = Modifier.size(46.dp),
                     shape = CircleShape,
-                    color = Purple,
-                    shadowElevation = 9.dp,
-                    onClick = {
-                        if (input.isNotBlank() && !busy && !isRecording) {
-                            val text = input.trim()
-                            input = ""
-
-                            messages.add(ChatMessage("user", text))
-                            busy = true
-
-                            onSend(messages.toList()) { result ->
-                                result.fold(
-                                    onSuccess = { answer ->
-                                        messages.add(ChatMessage("assistant", answer))
-                                        onSpeak(answer)
-                                        coreStatus = "CLOUD CONNECTED"
-                                    },
-                                    onFailure = { err ->
-                                        messages.add(
-                                            ChatMessage(
-                                                "assistant",
-                                                "Не удалось связаться с Nova Core: ${err.message ?: "ошибка сети"}"
-                                            )
-                                        )
-                                        coreStatus = "CORE OFFLINE"
-                                    }
-                                )
-                                busy = false
-                            }
-                        }
-                    }
+                    color = accent,
+                    onClick = { sendMessage() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Send,
-                            contentDescription = "Отправить",
-                            tint = Color.White
-                        )
+                        Icon(Icons.Default.Send, contentDescription = "Отправить", tint = Color.White)
                     }
                 }
             }
+        }
+
+        if (settingsOpen) {
+            AlertDialog(
+                onDismissRequest = { settingsOpen = false },
+                containerColor = Color(0xFF17172B),
+                title = { Text("Настройки Nova", color = Color.White) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Голос и речь\nПрофиль голоса, скорость и громкость", color = Color.White)
+                        Text("Активация\nКнопка и голосовое пробуждение", color = Color.White)
+                        Text("Внешний вид\nЦвета и анимация аудиоволны", color = Color.White)
+                        Text("Память\nСохранённые предпочтения", color = Color.White)
+                        Text("Приложения и команды\nMax, музыка и контакты", color = Color.White)
+                        Text("Безопасность\nРазрешения и конфиденциальность", color = Color.White)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { settingsOpen = false }) {
+                        Text("Закрыть", color = cyan)
+                    }
+                }
+            )
+        }
+
+        if (historyOpen) {
+            AlertDialog(
+                onDismissRequest = { historyOpen = false },
+                containerColor = Color(0xFF17172B),
+                title = { Text("История диалога", color = Color.White) },
+                text = {
+                    Text(
+                        "Сообщений в текущем диалоге: ${messages.size}.\nИстория пока хранится до закрытия приложения.",
+                        color = Color(0xFFDCD5F5)
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { historyOpen = false }) {
+                        Text("Закрыть", color = cyan)
+                    }
+                }
+            )
         }
     }
 }
