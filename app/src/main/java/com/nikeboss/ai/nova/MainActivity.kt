@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -61,6 +65,9 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
 
     var isRecording by mutableStateOf(false)
         private set
+
+    var isIslandRunning by mutableStateOf(false)
+    private set
 
     private var pendingMessages: List<ChatMessage> = emptyList()
     private var pendingVoiceDone: ((Result<String>) -> Unit)? = null

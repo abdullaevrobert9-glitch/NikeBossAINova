@@ -1,3 +1,4 @@
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -18,6 +19,12 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 }
 
@@ -34,28 +41,16 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-android {
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-}
-
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
-android {
-    buildFeatures {
-        buildConfig = true
-    }
-    defaultConfig {
-        buildConfigField(
-            "String",
-            "NOVA_API_TOKEN",
-            "\"${System.getenv("NOVA_API_TOKEN") ?: ""}\""
-        )
-    }
+android.defaultConfig {
+    buildConfigField(
+        "String",
+        "NOVA_API_TOKEN",
+        "\"${System.getenv("NOVA_API_TOKEN") ?: ""}\""
+    )
 }
