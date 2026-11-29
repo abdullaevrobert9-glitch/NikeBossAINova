@@ -391,9 +391,7 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
 }
 
 
-cd ~/NikeBossAINova
 
-cat > NovaScreen.kt <<'EOF'
 @Composable
 private fun NovaScreen(
     isRecording: Boolean,
