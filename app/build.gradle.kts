@@ -27,6 +27,24 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // --- НАСТРОЙКА ПОДПИСИ ---
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("KEYSTORE_PATH") ?: "release.keystore"
+            storeFile = file(keystorePath)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
 }
 
 dependencies {
@@ -40,6 +58,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    
+    // --- Vosk ---
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
@@ -54,19 +76,13 @@ android.defaultConfig {
         "NOVA_API_TOKEN",
         "\"${System.getenv("NOVA_API_TOKEN") ?: ""}\""
     )
+    
+    ndk {
+        abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+    }
 }
 
-// --- Nova: распознавание имени на телефоне (Vosk) ---
-dependencies {
-    implementation("net.java.dev.jna:jna:5.18.1@aar")
-    implementation("com.alphacephei:vosk-android:0.3.75@aar")
-}
-
-android.defaultConfig.ndk {
-    abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
-}
-
-// Скачивает русскую модель во время сборки, в git она не попадает
+// --- Скачивание модели Vosk ---
 val downloadVoskModel = tasks.register("downloadVoskModel") {
     val name = "vosk-model-small-ru-0.22"
     val target = file("src/main/assets/model-ru")
