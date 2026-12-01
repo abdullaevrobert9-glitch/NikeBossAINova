@@ -111,3 +111,33 @@ val downloadVoskModel = tasks.register("downloadVoskModel") {
 tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn(downloadVoskModel)
 }
+
+// --- Nova: модель голоса хозяина ---
+val downloadSpeakerModel = tasks.register("downloadSpeakerModel") {
+    val name = "vosk-model-spk-0.4"
+    val target = file("src/main/assets/model-spk")
+    val zip = layout.buildDirectory.file("vosk-spk.zip").get().asFile
+
+    doLast {
+        if (!File(target, "uuid").exists()) {
+            zip.parentFile.mkdirs()
+            uri("https://alphacephei.com/vosk/models/$name.zip").toURL()
+                .openStream().use { input ->
+                    zip.outputStream().use { input.copyTo(it) }
+                }
+            project.copy {
+                from(project.zipTree(zip))
+                into(target)
+                includeEmptyDirs = false
+                eachFile {
+                    relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+                }
+            }
+            File(target, "uuid").writeText(name)
+        }
+    }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(downloadSpeakerModel)
+}

@@ -7,8 +7,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Canvas
@@ -27,10 +30,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -42,13 +45,14 @@ import android.view.animation.OvershootInterpolator
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.util.Locale
+import androidx.core.content.ContextCompat
+
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.sin
 
 /** Островок у камеры: слушает «Нова», показывает анимацию и выполняет команды. */
-class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListener {
+class NovaIslandService : Service(), NovaEar.Listener {
 
     companion object {
         const val ACTION_STOP = "com.nikeboss.ai.nova.STOP_ISLAND"
@@ -71,8 +75,9 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
     private var params: WindowManager.LayoutParams? = null
     private var resize: ValueAnimator? = null
     private var ear: NovaEar? = null
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private var voice: NovaVoice? = null
+    private var relaunch: Intent? = null
+    private var watching = false
     private var focus: AudioFocusRequest? = null
 
     private val collapse = Runnable {
@@ -81,6 +86,20 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    // Засыпаем, когда экран выключен, чтобы беречь батарею
+    private val power = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            updateSleep()
+        }
+    }
+
+    private fun updateSleep() {
+        val manager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val settings = NovaSettings(this)
+        ear?.sleeping = (!manager.isInteractive && !settings.screenOffListen) ||
+            (manager.isPowerSaveMode && settings.eco)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -112,9 +131,18 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
 
         if (island == null) {
             showIsland()
-            tts = TextToSpeech(this, this)
+            voice = NovaVoice(this)
             show(Mode.THINKING, "Загружаюсь")
             ear = NovaEar(applicationContext, this).also { it.start() }
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            }
+            ContextCompat.registerReceiver(
+                this, power, filter, ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            watching = true
+            updateSleep()
             running = true
         }
 
@@ -128,8 +156,9 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
         ear?.stop()
         ear = null
         releaseFocus()
-        tts?.stop()
-        tts?.shutdown()
+        voice?.release()
+        if (watching) unregisterReceiver(power)
+        watching = false
         io.shutdownNow()
         island?.let { runCatching { windowManager.removeView(it) } }
         island = null
@@ -145,7 +174,8 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
     override fun onWake() {
         main.post {
             main.removeCallbacks(collapse)
-            tts?.stop()
+            voice?.stop()
+            relaunch = null
             requestFocus()
             show(Mode.LISTENING)
         }
@@ -158,25 +188,32 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
         }
     }
 
+    override fun onStranger() {
+        main.post {
+            releaseFocus()
+            showFor(Mode.REPLY, "Это не твой голос", 1800)
+        }
+    }
+
     override fun onError(message: String) {
         main.post { showFor(Mode.REPLY, message, 5000) }
     }
 
-    override fun onCommand(wav: ByteArray) {
+    override fun onCommand(wav: ByteArray, wake: Boolean) {
         main.post {
             releaseFocus()
             show(Mode.THINKING, "Думаю")
             val snapshot = history.toList()
 
             io.execute {
-                val result = runCatching { NovaNet.voice(wav, snapshot) }
+                val result = runCatching {
+                    NovaNet.voice(this, wav, "audio/wav", "nova.wav", snapshot, wake)
+                }
                 main.post {
                     if (running) {
                         result.fold(
                             onSuccess = { handle(it) },
-                            onFailure = {
-                                showFor(Mode.REPLY, it.message ?: "Нет связи", 3500)
-                            }
+                            onFailure = { say(it.message ?: "Нет связи") }
                         )
                     }
                 }
@@ -185,6 +222,10 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
     }
 
     private fun handle(reply: CoreReply) {
+        if (reply.type == "ignore") {
+            collapse.run()
+            return
+        }
         if (reply.type == "listen") {
             ear?.listenNow = true
             return
@@ -196,45 +237,30 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
         history.add(ChatMessage("assistant", done.text))
         while (history.size > 8) history.removeAt(0)
 
+        relaunch = done.relaunch
+
         // Управление музыкой — молча, чтобы не говорить поверх трека
-        if (done.type == "media") {
+        if (done.type == "media" || done.type == "volume") {
             showFor(Mode.REPLY, done.text, 2200)
             return
         }
 
-        val voice = tts
-        if (ttsReady && voice != null) {
-            show(Mode.REPLY, done.text)
-            ear?.muted = true
-            voice.speak(done.text.take(900), TextToSpeech.QUEUE_FLUSH, null, "nova_island")
-            // Страховка, если синтезатор не сообщит об окончании
-            main.postDelayed(collapse, 4000L + done.text.length.coerceAtMost(900) * 110L)
-        } else {
-            showFor(Mode.REPLY, done.text, 5000)
+        val hint = if (done.relaunch != null) ". Не открылось? Нажми" else ""
+        say(done.text, done.text + hint)
+    }
+
+    private fun say(text: String, shown: String = text) {
+        show(Mode.REPLY, shown)
+        ear?.muted = true
+        // Страховка, если озвучка не сообщит об окончании
+        main.postDelayed(collapse, 8000L + text.length.coerceAtMost(900) * 110L)
+        voice?.speak(text) {
+            main.removeCallbacks(collapse)
+            main.postDelayed(collapse, if (relaunch != null) 3000L else 700L)
         }
     }
 
-    // ---------- Голос и звук ----------
-
-    override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
-        tts?.language = Locale("ru", "RU")
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-
-            override fun onDone(utteranceId: String?) {
-                main.removeCallbacks(collapse)
-                main.postDelayed(collapse, 700)
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                main.removeCallbacks(collapse)
-                main.postDelayed(collapse, 700)
-            }
-        })
-        ttsReady = true
-    }
+    // ---------- Звук ----------
 
     private fun requestFocus() {
         releaseFocus()
@@ -298,7 +324,9 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
                 if (ear?.ready == true) ear?.listenNow = true
             }
             Mode.REPLY -> {
-                tts?.stop()
+                relaunch?.let { runCatching { startActivity(it) } }
+                relaunch = null
+                voice?.stop()
                 collapse.run()
             }
             else -> {}
@@ -398,7 +426,7 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
             when (mode) {
                 Mode.IDLE -> {
                     fill.color = mint
-                    canvas.drawCircle(h * 0.6f, h / 2f, (3f + sin(t * 2f)) * d, fill)
+                    canvas.drawCircle(h * 0.6f, h / 2f, 3.5f * d, fill)
                     label(canvas, "NOVA", h * 1.05f, 11f)
                 }
 
@@ -444,8 +472,8 @@ class NovaIslandService : Service(), NovaEar.Listener, TextToSpeech.OnInitListen
                 }
             }
 
-            // В покое перерисовываем реже, чтобы беречь батарею
-            if (mode == Mode.IDLE) postInvalidateDelayed(80) else postInvalidateOnAnimation()
+            // В покое не перерисовываем вовсе, в работе около 30 кадров в секунду
+            if (mode != Mode.IDLE) postInvalidateDelayed(33)
         }
 
         private fun label(canvas: Canvas, value: String, x: Float, size: Float) {

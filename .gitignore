@@ -1,2 +1,6 @@
 
 app/src/main/assets/model-ru/
+app/src/main/assets/model-spk/
+*.keystore
+*.jks
+keystore_base64.txt

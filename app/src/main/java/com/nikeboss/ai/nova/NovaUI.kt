@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
@@ -48,6 +49,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -80,8 +82,12 @@ fun NovaScreen(
     onToggleIsland: () -> Unit,
     onSend: (List<ChatMessage>, (Result<CoreReply>) -> Unit) -> Unit,
     onSpeak: (String) -> Unit,
-    onVoice: (List<ChatMessage>, (Result<CoreReply>) -> Unit) -> Unit
+    onVoice: (List<ChatMessage>, (Result<CoreReply>) -> Unit) -> Unit,
+    host: NovaHost
 ) {
+    val context = LocalContext.current
+    var eco by remember { mutableStateOf(NovaSettings(context).eco) }
+
     val greeting = "Привет! Я Nova — AI-ассистент NikeBoss. Чем займёмся?"
     val messages = remember { mutableStateListOf(ChatMessage("assistant", greeting)) }
     var input by remember { mutableStateOf("") }
@@ -91,7 +97,8 @@ fun NovaScreen(
 
     fun receive(result: Result<CoreReply>, errorTitle: String) {
         result.fold(
-            onSuccess = {
+            onSuccess = onSuccess@{
+                if (it.type == "ignore" || it.type == "listen" && it.text.isBlank()) return@onSuccess
                 it.heard?.let { heard -> messages.add(ChatMessage("user", heard)) }
                 messages.add(ChatMessage("assistant", it.text))
                 onSpeak(it.text)
@@ -140,10 +147,12 @@ fun NovaScreen(
 
     // Время анимации читается только при рисовании
     val time = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        val start = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { time.floatValue = (it - start) / 1_000_000_000f }
+    // Около 30 кадров в секунду; в режиме экономии покой без анимации
+    val animate = !eco || state != NovaState.IDLE
+    LaunchedEffect(animate) {
+        while (animate) {
+            withFrameNanos { time.floatValue = (it / 1_000_000L % 3_600_000L) / 1000f }
+            delay(25)
         }
     }
 
@@ -249,26 +258,6 @@ fun NovaScreen(
             }
         }
 
-        if (settingsOpen) {
-            NovaDialog("Настройки Nova", { settingsOpen = false }) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    listOf(
-                        "Голос и речь",
-                        
-                        "Внешний вид",
-                        "Память",
-                        "Приложения и команды",
-                        "Безопасность"
-                    ).forEach {
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(it, color = Ink, modifier = Modifier.weight(1f))
-                            Text("скоро", color = Violet, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
         if (historyOpen) {
             NovaDialog("История диалога", { historyOpen = false }) {
                 Column {
@@ -287,6 +276,13 @@ fun NovaScreen(
                         Text("Новый диалог")
                     }
                 }
+            }
+        }
+
+        if (settingsOpen) {
+            NovaSettingsScreen(host) {
+                settingsOpen = false
+                eco = NovaSettings(context).eco
             }
         }
     }
@@ -598,6 +594,7 @@ private fun Suggestions(onPick: (String) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Chip(Icons.Default.RocketLaunch, "Открыть приложение") { onPick("Открой ") }
+        Chip(Icons.Default.Search, "Найти в интернете") { onPick("Найди в интернете ") }
         Chip(Icons.Default.Translate, "Перевести") { onPick("Переведи текст: ") }
         Chip(Icons.Default.AutoAwesome, "Объяснить") { onPick("Объясни мне ") }
     }

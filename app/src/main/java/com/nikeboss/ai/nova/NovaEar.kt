@@ -5,10 +5,10 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.StorageService
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -25,8 +25,9 @@ class NovaEar(private val context: Context, private val listener: Listener) {
     interface Listener {
         fun onReady()
         fun onWake()
-        fun onCommand(wav: ByteArray)
+        fun onCommand(wav: ByteArray, wake: Boolean)
         fun onNothing()
+        fun onStranger()
         fun onError(message: String)
     }
 
@@ -45,20 +46,19 @@ class NovaEar(private val context: Context, private val listener: Listener) {
     @Volatile var muted = false
     @Volatile var listenNow = false
     @Volatile var ready = false
+    // Сон: экран выключен или энергосбережение
+    @Volatile var sleeping = false
+    private var suppressor: NoiseSuppressor? = null
     @Volatile private var running = true
 
     fun start() {
-        StorageService.unpack(
-            context, "model-ru", "model",
-            { model: Model ->
-                if (running) {
-                    thread(name = "nova-ear") { loop(model) }
-                } else {
-                    model.close()
-                }
-            },
-            { error -> listener.onError("Модель не загрузилась: ${error.message}") }
-        )
+        thread(name = "nova-ear") {
+            try {
+                loop(NovaModels.speech(context))
+            } catch (e: Exception) {
+                if (running) listener.onError("Модель не загрузилась: ${e.message}")
+            }
+        }
     }
 
     fun stop() {
@@ -81,8 +81,30 @@ class NovaEar(private val context: Context, private val listener: Listener) {
             record.release()
             return null
         }
+        if (NoiseSuppressor.isAvailable()) {
+            suppressor = runCatching {
+                NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+            }.getOrNull()
+        }
         record.startRecording()
         return record
+    }
+
+    private fun closeMic(record: AudioRecord?) {
+        suppressor?.release()
+        suppressor = null
+        record?.release()
+    }
+
+    // Голос не совпал с хозяином (если проверка включена)
+    private fun stranger(chunks: List<ShortArray>): Boolean {
+        val settings = NovaSettings(context)
+        if (!settings.ownerOnly) return false
+        val owner = settings.ownerVector ?: return false
+        return runCatching {
+            val voice = NovaVoiceId.vector(context, chunks) ?: return false
+            NovaVoiceId.distance(owner, voice) > settings.tolerance
+        }.getOrDefault(false)
     }
 
     private fun loop(model: Model) {
@@ -103,14 +125,16 @@ class NovaEar(private val context: Context, private val listener: Listener) {
             var noise = 200.0
             var voiced = 0
             var silent = 0
+            var gate = 0 // сколько ещё кусков отдавать распознавателю
 
             while (running) {
-                if (appRecording) {
-                    record?.release()
+                if (appRecording || (sleeping && !listenNow && !capturing)) {
+                    closeMic(record)
                     record = null
                     capturing = false
                     recent.clear()
-                    Thread.sleep(100)
+                    gate = 0
+                    Thread.sleep(if (appRecording) 100 else 300)
                     continue
                 }
 
@@ -122,7 +146,7 @@ class NovaEar(private val context: Context, private val listener: Listener) {
 
                 val count = mic.read(chunk, 0, chunk.size)
                 if (count <= 0) {
-                    mic.release()
+                    closeMic(mic)
                     record = null
                     Thread.sleep(300)
                     continue
@@ -135,7 +159,7 @@ class NovaEar(private val context: Context, private val listener: Listener) {
                 level = (rms / 5000.0).coerceIn(0.0, 1.0).toFloat()
 
                 // Пока Nova отвечает, она не слушает саму себя
-                if (muted && !listenNow) {
+                if ((muted || (NovaVoice.speaking && !capturing)) && !listenNow) {
                     capturing = false
                     recent.clear()
                     wake.reset()
@@ -161,13 +185,26 @@ class NovaEar(private val context: Context, private val listener: Listener) {
                     // Подстраиваемся под фоновый шум
                     noise += (rms - noise) * if (rms < noise * 2) 0.05 else 0.003
 
-                    val json = if (wake.acceptWaveForm(data, count)) {
-                        JSONObject(wake.result).optString("text")
-                    } else {
-                        JSONObject(wake.partialResult).optString("partial")
-                    }
+                    // Экономия батареи: в тишине распознавание не работает
+                    val opening = gate == 0
+                    if (rms > max(noise * 1.5, 220.0)) gate = 15
+                    if (gate == 0) continue
+                    gate--
 
-                    if (json.split(" ").contains("нова")) {
+                    var found = false
+                    // Когда звук появился, добавляем и то, что было прямо перед ним
+                    val feed = if (opening) recent.takeLast(5) else listOf(data)
+                    for (part in feed) {
+                        val words = if (wake.acceptWaveForm(part, part.size)) {
+                            JSONObject(wake.result).optString("text")
+                        } else {
+                            JSONObject(wake.partialResult).optString("partial")
+                        }
+                        if (words.split(" ").contains("нова")) found = true
+                    }
+                    if (gate == 0) wake.reset()
+
+                    if (found) {
                         capturing = true
                         manual = false
                         command.clear()
@@ -175,6 +212,7 @@ class NovaEar(private val context: Context, private val listener: Listener) {
                         recent.clear()
                         voiced = 0
                         silent = 0
+                        gate = 0
                         wake.reset()
                         listener.onWake()
                     }
@@ -198,9 +236,11 @@ class NovaEar(private val context: Context, private val listener: Listener) {
                         capturing = false
                         if (manual && !spoke) {
                             listener.onNothing()
+                        } else if (!manual && stranger(command)) {
+                            listener.onStranger()
                         } else {
                             muted = true
-                            listener.onCommand(toWav(command))
+                            listener.onCommand(toWav(command), !manual)
                         }
                         command.clear()
                     }
@@ -210,9 +250,8 @@ class NovaEar(private val context: Context, private val listener: Listener) {
             if (running) listener.onError("Микрофон: ${e.message}")
         } finally {
             ready = false
-            record?.release()
+            closeMic(record)
             recognizer?.close()
-            model.close()
         }
     }
 
