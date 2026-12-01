@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
     private set
 
     private var pendingMessages: List<ChatMessage> = emptyList()
-    private var pendingVoiceDone: ((Result<String>) -> Unit)? = null
+    private var pendingVoiceDone: ((Result<CoreReply>) -> Unit)? = null
 
     private val askMic =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
 
     private fun handleVoiceTap(
         messages: List<ChatMessage>,
-        done: (Result<String>) -> Unit
+        done: (Result<CoreReply>) -> Unit
     ) {
         if (isRecording) {
             stopRecording()
@@ -194,7 +194,7 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
         recorder = null
     }
 
-    private fun finishVoice(result: Result<String>) {
+    private fun finishVoice(result: Result<CoreReply>) {
         runOnUiThread {
             pendingVoiceDone?.invoke(result)
             pendingVoiceDone = null
@@ -287,10 +287,10 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
                     )
                 }
 
-                val reply = json.getString("reply")
+                val reply = parseCoreReply(json)
 
                 runOnUiThread {
-                    finishVoice(Result.success(reply))
+                    finishVoice(Result.success(NovaApps.run(this@MainActivity, reply)))
                 }
 
             } catch (e: Exception) {
@@ -304,7 +304,7 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
 
     private fun sendToCore(
         messages: List<ChatMessage>,
-        done: (Result<String>) -> Unit
+        done: (Result<CoreReply>) -> Unit
     ) {
         io.execute {
             var conn: HttpURLConnection? = null
@@ -367,10 +367,10 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
                     error(json.optString("detail", "HTTP $code"))
                 }
 
-                val reply = json.getString("reply")
+                val reply = parseCoreReply(json)
 
                 runOnUiThread {
-                    done(Result.success(reply))
+                    done(Result.success(NovaApps.run(this@MainActivity, reply)))
                 }
 
             } catch (e: Exception) {
@@ -402,9 +402,9 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
 @Composable
 private fun NovaScreen(
     isRecording: Boolean,
-    onSend: (List<ChatMessage>, (Result<String>) -> Unit) -> Unit,
+    onSend: (List<ChatMessage>, (Result<CoreReply>) -> Unit) -> Unit,
     onSpeak: (String) -> Unit,
-    onVoice: (List<ChatMessage>, (Result<String>) -> Unit) -> Unit
+    onVoice: (List<ChatMessage>, (Result<CoreReply>) -> Unit) -> Unit
 ) {
     val messages = remember {
         mutableStateListOf(
@@ -441,8 +441,9 @@ private fun NovaScreen(
         onSend(messages.toList()) { result ->
             result.fold(
                 onSuccess = {
-                    messages.add(ChatMessage("assistant", it))
-                    onSpeak(it)
+                    it.heard?.let { heard -> messages.add(ChatMessage("user", heard)) }
+                    messages.add(ChatMessage("assistant", it.text))
+                    onSpeak(it.text)
                 },
                 onFailure = {
                     messages.add(ChatMessage("assistant", "Не удалось получить ответ: ${it.message}"))
@@ -459,8 +460,9 @@ private fun NovaScreen(
         onVoice(messages.toList()) { result ->
             result.fold(
                 onSuccess = {
-                    messages.add(ChatMessage("assistant", it))
-                    onSpeak(it)
+                    it.heard?.let { heard -> messages.add(ChatMessage("user", heard)) }
+                    messages.add(ChatMessage("assistant", it.text))
+                    onSpeak(it.text)
                 },
                 onFailure = {
                     messages.add(ChatMessage("assistant", "Ошибка голосового запроса: ${it.message}"))
@@ -629,7 +631,7 @@ private fun NovaScreen(
             ) {
                 Text("ДИАЛОГ", color = cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Spacer(Modifier.weight(1f))
-                Text("${messages.size} сообщений", color = muted, fontSize = 10.sp)
+                Text("Сообщений: ${messages.size}", color = muted, fontSize = 10.sp)
             }
 
             LazyColumn(
