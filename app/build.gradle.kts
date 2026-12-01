@@ -1,3 +1,4 @@
+import java.net.URI
 
 plugins {
     id("com.android.application")
@@ -53,4 +54,44 @@ android.defaultConfig {
         "NOVA_API_TOKEN",
         "\"${System.getenv("NOVA_API_TOKEN") ?: ""}\""
     )
+}
+
+// --- Nova: распознавание имени на телефоне (Vosk) ---
+dependencies {
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+}
+
+android.defaultConfig.ndk {
+    abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+}
+
+// Скачивает русскую модель во время сборки, в git она не попадает
+val downloadVoskModel = tasks.register("downloadVoskModel") {
+    val name = "vosk-model-small-ru-0.22"
+    val target = file("src/main/assets/model-ru")
+    val zip = layout.buildDirectory.file("vosk.zip").get().asFile
+
+    doLast {
+        if (!File(target, "uuid").exists()) {
+            zip.parentFile.mkdirs()
+            URI("https://alphacephei.com/vosk/models/$name.zip").toURL()
+                .openStream().use { input ->
+                    zip.outputStream().use { input.copyTo(it) }
+                }
+            project.copy {
+                from(project.zipTree(zip))
+                into(target)
+                includeEmptyDirs = false
+                eachFile {
+                    relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+                }
+            }
+            File(target, "uuid").writeText(name)
+        }
+    }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(downloadVoskModel)
 }

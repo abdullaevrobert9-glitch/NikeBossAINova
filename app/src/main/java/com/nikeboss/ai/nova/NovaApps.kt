@@ -2,28 +2,29 @@ package com.nikeboss.ai.nova
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
+import android.provider.AlarmClock
+import android.view.KeyEvent
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 data class CoreReply(
     val text: String,
     val heard: String? = null,
-    val appToOpen: String? = null
-)
+    val action: JSONObject? = null
+) {
+    val type: String get() = action?.optString("type").orEmpty()
+}
 
-fun parseCoreReply(json: JSONObject): CoreReply {
-    val action = json.optJSONObject("action")
-    val app = if (action?.optString("type") == "open_app") {
-        action.optString("app").ifBlank { null }
-    } else {
-        null
-    }
-
-    return CoreReply(
+fun parseCoreReply(json: JSONObject): CoreReply =
+    CoreReply(
         text = json.getString("reply"),
         heard = json.optString("heard").ifBlank { null },
-        appToOpen = app
+        action = json.optJSONObject("action")
     )
-}
 
 object NovaApps {
 
@@ -53,6 +54,76 @@ object NovaApps {
         "спотифай" to "spotify"
     )
 
+    // Выполняет то, что решил сервер, и возвращает ответ для пользователя
+    fun run(context: Context, reply: CoreReply): CoreReply {
+        val action = reply.action ?: return reply
+
+        return try {
+            when (reply.type) {
+                "open_app" -> openApp(context, reply, action.getString("app"))
+                "media" -> media(context, reply, action.getString("command"))
+                "alarm" -> alarm(context, reply, action.getInt("hour"), action.getInt("minute"))
+                "alarm_in" -> alarmIn(context, reply, action.getInt("minutes"))
+                "timer" -> timer(context, reply, action.getInt("seconds"))
+                "time" -> reply.copy(text = "Сейчас ${format("H:mm")}")
+                "date" -> reply.copy(text = "Сегодня ${format("EEEE, d MMMM")}")
+                else -> reply
+            }
+        } catch (e: Exception) {
+            reply.copy(text = "Не получилось выполнить: ${e.message}")
+        }
+    }
+
+    private fun format(pattern: String): String =
+        SimpleDateFormat(pattern, Locale("ru", "RU")).format(Date())
+
+    private fun media(context: Context, reply: CoreReply, command: String): CoreReply {
+        val key = when (command) {
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY
+        }
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        return reply
+    }
+
+    private fun alarm(context: Context, reply: CoreReply, hour: Int, minute: Int): CoreReply {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, "Nova")
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+
+        val time = String.format(Locale.US, "%02d:%02d", hour, minute)
+        return reply.copy(text = "Ставлю будильник на $time")
+    }
+
+    private fun alarmIn(context: Context, reply: CoreReply, minutes: Int): CoreReply {
+        val calendar = Calendar.getInstance()
+        if (calendar.get(Calendar.SECOND) > 0) calendar.add(Calendar.MINUTE, 1)
+        calendar.add(Calendar.MINUTE, minutes)
+        return alarm(
+            context, reply,
+            calendar.get(Calendar.HOUR_OF_DAY),
+            calendar.get(Calendar.MINUTE)
+        )
+    }
+
+    private fun timer(context: Context, reply: CoreReply, seconds: Int): CoreReply {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, "Nova")
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return reply
+    }
+
     private fun normalize(value: String): String =
         value.lowercase()
             .replace('ё', 'е')
@@ -71,19 +142,13 @@ object NovaApps {
             .distinct()
     }
 
-    fun run(context: Context, reply: CoreReply): CoreReply {
-        val name = reply.appToOpen ?: return reply
+    private fun openApp(context: Context, reply: CoreReply, name: String): CoreReply {
+        val label = open(context, name)
 
-        return try {
-            val label = open(context, name)
-
-            if (label != null) {
-                reply.copy(text = "Открываю «$label»")
-            } else {
-                reply.copy(text = "Не нашла приложение «$name»")
-            }
-        } catch (e: Exception) {
-            reply.copy(text = "Не удалось открыть «$name»: ${e.message}")
+        return if (label != null) {
+            reply.copy(text = "Открываю «$label»")
+        } else {
+            reply.copy(text = "Не нашла приложение «$name»")
         }
     }
 

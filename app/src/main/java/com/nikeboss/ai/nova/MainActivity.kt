@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
         setContent {
             NovaScreen(
                 isRecording = isRecording,
+                isIslandRunning = NovaIslandService.running,
+                onToggleIsland = ::toggleIsland,
                 micLevel = { runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0) },
                 onSend = ::sendToCore,
                 onSpeak = ::speak,
@@ -101,6 +103,50 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
         if (status == android.speech.tts.TextToSpeech.SUCCESS) {
             tts?.language = Locale("ru", "RU")
         }
+    }
+
+    private val askIsland: androidx.activity.result.ActivityResultLauncher<Array<String>> =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (result[Manifest.permission.RECORD_AUDIO] == true) {
+                toggleIsland()
+            }
+        }
+
+    private fun toggleIsland() {
+        val service = Intent(this, NovaIslandService::class.java)
+
+        if (NovaIslandService.running) {
+            stopService(service)
+            return
+        }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) {
+                wanted.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            askIsland.launch(wanted.toTypedArray())
+            return
+        }
+
+        if (!Settings.canDrawOverlays(this)) {
+            android.widget.Toast.makeText(
+                this,
+                "Разреши показ поверх окон и нажми кнопку ещё раз",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+
+        ContextCompat.startForegroundService(this, service)
     }
 
     private fun speak(text: String) {
@@ -137,6 +183,7 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
     }
 
     private fun startRecording() {
+        NovaEar.appRecording = true
         try {
             val file = File(cacheDir, "nova_voice.m4a")
             if (file.exists()) file.delete()
@@ -187,6 +234,7 @@ class MainActivity : ComponentActivity() , TextToSpeech.OnInitListener {
     }
 
     private fun releaseRecorder() {
+        NovaEar.appRecording = false
         try {
             recorder?.reset()
             recorder?.release()

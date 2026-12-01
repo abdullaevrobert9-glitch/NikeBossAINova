@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -75,6 +76,8 @@ private enum class NovaState { IDLE, LISTENING, THINKING }
 fun NovaScreen(
     isRecording: Boolean,
     micLevel: () -> Int,
+    isIslandRunning: Boolean,
+    onToggleIsland: () -> Unit,
     onSend: (List<ChatMessage>, (Result<CoreReply>) -> Unit) -> Unit,
     onSpeak: (String) -> Unit,
     onVoice: (List<ChatMessage>, (Result<CoreReply>) -> Unit) -> Unit
@@ -175,7 +178,10 @@ fun NovaScreen(
                     .imePadding()
                     .padding(horizontal = 18.dp)
             ) {
-                Header(state, { historyOpen = true }, { settingsOpen = true })
+                Header(
+                    state, isIslandRunning, onToggleIsland,
+                    { historyOpen = true }, { settingsOpen = true }
+                )
 
                 if (chatMode) {
                     NovaOrb(
@@ -220,7 +226,7 @@ fun NovaScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Нажми на сферу и говори",
+                            "Включи кнопку с волной и скажи «Нова»",
                             color = Soft,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
@@ -248,7 +254,7 @@ fun NovaScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     listOf(
                         "Голос и речь",
-                        "Активация голосом",
+                        
                         "Внешний вид",
                         "Память",
                         "Приложения и команды",
@@ -433,7 +439,13 @@ private fun NovaOrb(
 }
 
 @Composable
-private fun Header(state: NovaState, onHistory: () -> Unit, onSettings: () -> Unit) {
+private fun Header(
+    state: NovaState,
+    island: Boolean,
+    onIsland: () -> Unit,
+    onHistory: () -> Unit,
+    onSettings: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -469,6 +481,8 @@ private fun Header(state: NovaState, onHistory: () -> Unit, onSettings: () -> Un
                 )
             }
         }
+        RoundButton(Icons.Default.GraphicEq, "Островок", onIsland, active = island)
+        Spacer(Modifier.width(8.dp))
         RoundButton(Icons.Default.History, "История", onHistory)
         Spacer(Modifier.width(8.dp))
         RoundButton(Icons.Default.Settings, "Настройки", onSettings)
@@ -476,12 +490,17 @@ private fun Header(state: NovaState, onHistory: () -> Unit, onSettings: () -> Un
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun RoundButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    active: Boolean = false
+) {
     Surface(
         onClick = onClick,
         modifier = Modifier.size(42.dp),
         shape = CircleShape,
-        color = Glass,
+        color = if (active) Violet.copy(alpha = 0.6f) else Glass,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
     ) {
         Box(contentAlignment = Alignment.Center) {
