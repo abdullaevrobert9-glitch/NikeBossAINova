@@ -78,6 +78,11 @@ class NovaIslandService : Service(), NovaEar.Listener {
     private var voice: NovaVoice? = null
     private var relaunch: Intent? = null
     private var watching = false
+    private var panel: NovaPanel? = null
+    private var lastText = ""
+
+    // Если ответ идёт слишком долго, островок говорит об этом, а не молчит
+    private val slow = Runnable { show(Mode.THINKING, "Долго думаю…") }
     private var focus: AudioFocusRequest? = null
 
     private val collapse = Runnable {
@@ -131,6 +136,15 @@ class NovaIslandService : Service(), NovaEar.Listener {
 
         if (island == null) {
             showIsland()
+            panel = NovaPanel(
+                this, windowManager,
+                onSend = ::typed,
+                onMedia = ::panelMedia,
+                onMic = {
+                    panel?.close()
+                    if (ear?.ready == true) ear?.listenNow = true
+                }
+            )
             voice = NovaVoice(this)
             show(Mode.THINKING, "Загружаюсь")
             ear = NovaEar(applicationContext, this).also { it.start() }
@@ -156,6 +170,7 @@ class NovaIslandService : Service(), NovaEar.Listener {
         ear?.stop()
         ear = null
         releaseFocus()
+        panel?.close()
         voice?.release()
         if (watching) unregisterReceiver(power)
         watching = false
@@ -203,6 +218,7 @@ class NovaIslandService : Service(), NovaEar.Listener {
         main.post {
             releaseFocus()
             show(Mode.THINKING, "Думаю")
+            main.postDelayed(slow, 15000)
             val snapshot = history.toList()
 
             io.execute {
@@ -210,15 +226,53 @@ class NovaIslandService : Service(), NovaEar.Listener {
                     NovaNet.voice(this, wav, "audio/wav", "nova.wav", snapshot, wake)
                 }
                 main.post {
+                    main.removeCallbacks(slow)
                     if (running) {
                         result.fold(
-                            onSuccess = { handle(it) },
+                            onSuccess = { guarded(it) },
                             onFailure = { say(it.message ?: "Нет связи") }
                         )
                     }
                 }
             }
         }
+    }
+
+    // Любая ошибка при выполнении команды видна, а не глотается молча
+    private fun guarded(reply: CoreReply) {
+        try {
+            handle(reply)
+        } catch (e: Exception) {
+            say("Ошибка: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    // Запрос, набранный в панели
+    private fun typed(text: String) {
+        history.add(ChatMessage("user", text))
+        while (history.size > 8) history.removeAt(0)
+        val snapshot = history.toList()
+        show(Mode.THINKING, "Думаю")
+        main.postDelayed(slow, 15000)
+
+        io.execute {
+            val result = runCatching { NovaNet.chat(this, snapshot) }
+            main.post {
+                main.removeCallbacks(slow)
+                if (!running) return@post
+                result.fold(
+                    onSuccess = { guarded(it) },
+                    onFailure = { say(it.message ?: "Нет связи") }
+                )
+            }
+        }
+    }
+
+    private fun panelMedia(command: String) {
+        NovaApps.run(
+            this,
+            CoreReply("", null, org.json.JSONObject().put("type", "media").put("command", command))
+        )
     }
 
     private fun handle(reply: CoreReply) {
@@ -234,6 +288,7 @@ class NovaIslandService : Service(), NovaEar.Listener {
         val done = NovaApps.run(this, reply)
 
         done.heard?.let { history.add(ChatMessage("user", it)) }
+        lastText = done.text
         history.add(ChatMessage("assistant", done.text))
         while (history.size > 8) history.removeAt(0)
 
@@ -245,11 +300,20 @@ class NovaIslandService : Service(), NovaEar.Listener {
             return
         }
 
+        // Длинный текст не зачитываем: он целиком в панели
+        if (done.text.length > 170) {
+            panel?.open(done.text)
+            say("Составила текст, полная версия на экране", "Полная версия в панели")
+            return
+        }
+        panel?.let { if (it.isOpen) it.setText(done.text) }
+
         val hint = if (done.relaunch != null) ". Не открылось? Нажми" else ""
         say(done.text, done.text + hint)
     }
 
     private fun say(text: String, shown: String = text) {
+        panel?.let { if (it.isOpen && text.length <= 170) it.setText(text) }
         show(Mode.REPLY, shown)
         ear?.muted = true
         // Страховка, если озвучка не сообщит об окончании
@@ -321,10 +385,11 @@ class NovaIslandService : Service(), NovaEar.Listener {
     private fun tapped(mode: Mode) {
         when (mode) {
             Mode.IDLE -> {
-                if (ear?.ready == true) ear?.listenNow = true
+                panel?.open(lastText.ifEmpty { "Спроси что-нибудь, выбери подсказку или управляй музыкой." })
             }
             Mode.REPLY -> {
                 relaunch?.let { runCatching { startActivity(it) } }
+                if (relaunch == null && lastText.length > 40) panel?.open(lastText)
                 relaunch = null
                 voice?.stop()
                 collapse.run()
